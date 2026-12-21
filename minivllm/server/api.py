@@ -39,17 +39,9 @@ class ChatRequest(BaseModel):
     temperature: float = 0.7
     top_p: float = 0.9
     max_tokens: int = 512
+    stream: bool = False
 
-
-@app.post("/v1/chat/completions")
-async def chat_completions(req: ChatRequest):
-    prompt = engine.tokenizer.apply_chat_template(
-        [m.model_dump() for m in req.messages],
-        add_generation_prompt=True, tokenize=False)
-    ids = engine.tokenizer.encode(prompt, add_special_tokens=False)
-    params = SamplingParams(temperature=req.temperature, top_p=req.top_p, max_new_tokens=req.max_tokens)
-    # result = engine.generate(ids, params)
-    outbox = engine_loop.submit(ids, params)
+async def _complete(outbox, ids):
     toks = []
     while True:
         kind, value = await outbox.get()
@@ -79,6 +71,21 @@ async def chat_completions(req: ChatRequest):
             "total_tokens": len(ids) + len(toks),
         },
     }
+
+@app.post("/v1/chat/completions")
+async def chat_completions(req: ChatRequest):
+    prompt = engine.tokenizer.apply_chat_template(
+        [m.model_dump() for m in req.messages],
+        add_generation_prompt=True, tokenize=False)
+    ids = engine.tokenizer.encode(prompt, add_special_tokens=False)
+    params = SamplingParams(temperature=req.temperature, top_p=req.top_p, max_new_tokens=req.max_tokens)
+
+    # stream
+    if req.stream:
+        raise HTTPException(status_code=501, detail="stream not yet implemented")
+    # result = engine.generate(ids, params)
+    outbox = engine_loop.submit(ids, params)
+    return await _complete(outbox, ids)
 
 
 def main():
