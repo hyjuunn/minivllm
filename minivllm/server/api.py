@@ -75,32 +75,32 @@ async def _complete(outbox, ids):
         },
     }
 
-async def _stream(outbox):
+async def _stream(outbox, first):
     decoder = IncrementalDecoder(engine.tokenizer)
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created = int(time.time())
 
-    def chunk(delta):
+    def chunk(delta, finish_reason=None):
         data = {
             "id": chat_id,
             "object": "chat.completion.chunk",
             "created": created,
             "model": engine.cfg.model_dir,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
         }
         return f"data: {json.dumps(data)}\n\n"
 
-    while True:
+    yield chunk({"role": "assistant"})
+    kind, value = first
+    while kind == "token":
+        piece = decoder.add(value)
+        if piece:
+            yield chunk({"content": piece})
         kind, value = await outbox.get()
-        if kind == "token":
-            piece = decoder.add(value)
-            if piece:
-                yield chunk({"content": piece})
-        else:
-            break
     tail = decoder.finalize()
     if tail:
         yield chunk({"content": tail})
+    yield chunk({}, finish_reason=value)
     yield "data: [DONE]\n\n"
 
 @app.post("/v1/chat/completions")
@@ -113,9 +113,10 @@ async def chat_completions(req: ChatRequest):
     outbox = engine_loop.submit(ids, params)
     # stream
     if req.stream:
-        # raise HTTPException(status_code=501, detail="stream not yet implemented")
-        return StreamingResponse(_stream(outbox), media_type="text/event-stream")
-    # result = engine.generate(ids, params)
+        first = await outbox.get()
+        if first[0] == "error":
+            raise HTTPException(status_code=400, detail=first[1])
+        return StreamingResponse(_stream(outbox, first), media_type="text/event-stream")
     return await _complete(outbox, ids)
 
 
