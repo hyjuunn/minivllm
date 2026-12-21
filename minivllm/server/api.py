@@ -10,16 +10,19 @@ test:
     -d '{"messages":[{"role":"user","content":"hi!"}]}'
 """
 import argparse
+import json
 import time
 import uuid
 
 from minivllm import EngineConfig, LLMEngine, SamplingParams
 from minivllm.server.engine_loop import EngineLoop
+from minivllm.engine.detokenizer import IncrementalDecoder
 
 try:
     from fastapi import FastAPI
     from pydantic import BaseModel
     from fastapi import HTTPException
+    from fastapi.responses import StreamingResponse
     import uvicorn
 except ImportError as e:
     raise SystemExit("try after pip install fastapi uvicorn") from e
@@ -72,6 +75,34 @@ async def _complete(outbox, ids):
         },
     }
 
+async def _stream(outbox):
+    decoder = IncrementalDecoder(engine.tokenizer)
+    chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    created = int(time.time())
+
+    def chunk(delta):
+        data = {
+            "id": chat_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": engine.cfg.model_dir,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+        }
+        return f"data: {json.dumps(data)}\n\n"
+
+    while True:
+        kind, value = await outbox.get()
+        if kind == "token":
+            piece = decoder.add(value)
+            if piece:
+                yield chunk({"content": piece})
+        else:
+            break
+    tail = decoder.finalize()
+    if tail:
+        yield chunk({"content": tail})
+    yield "data: [DONE]\n\n"
+
 @app.post("/v1/chat/completions")
 async def chat_completions(req: ChatRequest):
     prompt = engine.tokenizer.apply_chat_template(
@@ -79,12 +110,12 @@ async def chat_completions(req: ChatRequest):
         add_generation_prompt=True, tokenize=False)
     ids = engine.tokenizer.encode(prompt, add_special_tokens=False)
     params = SamplingParams(temperature=req.temperature, top_p=req.top_p, max_new_tokens=req.max_tokens)
-
+    outbox = engine_loop.submit(ids, params)
     # stream
     if req.stream:
-        raise HTTPException(status_code=501, detail="stream not yet implemented")
+        # raise HTTPException(status_code=501, detail="stream not yet implemented")
+        return StreamingResponse(_stream(outbox), media_type="text/event-stream")
     # result = engine.generate(ids, params)
-    outbox = engine_loop.submit(ids, params)
     return await _complete(outbox, ids)
 
 
