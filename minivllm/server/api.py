@@ -4,6 +4,7 @@ server/api.py - OpenAI compatible API server
 run:
   pip install fastapi uvicorn
   python -m minivllm.server.api --model ./qwen2.5-0.5b --port 8000
+  (listens on 127.0.0.1 only - pass --host 0.0.0.0 to accept other machines)
 
 test:
   curl http://localhost:8000/v1/chat/completions -H "Content-Type: application/json" \
@@ -11,6 +12,7 @@ test:
 """
 import argparse
 import json
+import os
 import time
 import uuid
 
@@ -30,6 +32,8 @@ except ImportError as e:
 app = FastAPI(title="minivllm")
 engine: LLMEngine = None
 engine_loop: EngineLoop = None
+model_name: str = None
+started_at = int(time.time())
 
 
 class ChatMessage(BaseModel):
@@ -62,7 +66,7 @@ async def _complete(outbox, ids):
         "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
         "object": "chat.completion",
         "created": int(time.time()),
-        "model": engine.cfg.model_dir,
+        "model": model_name,
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": text},
@@ -85,7 +89,7 @@ async def _stream(outbox, first):
             "id": chat_id,
             "object": "chat.completion.chunk",
             "created": created,
-            "model": engine.cfg.model_dir,
+            "model": model_name,
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
         }
         return f"data: {json.dumps(data)}\n\n"
@@ -102,6 +106,26 @@ async def _stream(outbox, first):
         yield chunk({"content": tail})
     yield chunk({}, finish_reason=value)
     yield "data: [DONE]\n\n"
+
+@app.get("/health")
+async def health():
+    if engine_loop is None or not engine_loop.thread.is_alive():
+        raise HTTPException(status_code=503, detail="engine loop is not running")
+    return {"status": "ok"}
+
+
+@app.get("/v1/models")
+async def list_models():
+    return {
+        "object": "list",
+        "data": [{
+            "id": model_name,
+            "object": "model",
+            "created": started_at,
+            "owned_by": "minivllm",
+        }],
+    }
+
 
 @app.post("/v1/chat/completions")
 async def chat_completions(req: ChatRequest):
@@ -121,16 +145,21 @@ async def chat_completions(req: ChatRequest):
 
 
 def main():
-    global engine, engine_loop
+    global engine, engine_loop, model_name
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
+    ap.add_argument("--served-model-name", default=None)
+    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--max-len", type=int, default=4096)
+    ap.add_argument("--max-batch-size", type=int, default=8)
     args = ap.parse_args()
-    engine = LLMEngine(EngineConfig(model_dir=args.model, max_len=args.max_len))
+    model_name = args.served_model_name or os.path.basename(os.path.normpath(args.model))
+    engine = LLMEngine(EngineConfig(model_dir=args.model, max_len=args.max_len,
+                                    max_batch_size=args.max_batch_size))
     engine_loop = EngineLoop(engine)
     engine_loop.start()
-    uvicorn.run(app, host="0.0.0.0", port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
