@@ -26,6 +26,7 @@ class Sequence:
     seq_id: int = field(default_factory=lambda: next(_seq_counter))
     slot: int | None = None
     finish_reason: str | None = None
+    block_table: list[int] = field(default_factory=list)
 
     @property
     def total_len(self) -> int:

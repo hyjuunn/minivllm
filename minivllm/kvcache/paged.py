@@ -41,7 +41,29 @@ class BlockAllocator:
     def free(self, blocks: list[int]):
         self.free_blocks.extend(blocks)
 
-        
+
+class BlockManager:
+    def __init__(self, num_blocks: int, block_size: int):
+        self.block_size = block_size
+        self.allocator = BlockAllocator(num_blocks)
+
+    def blocks_needed(self, seq) -> int:
+        """how many more blocks seq needs to hold total_len tokens"""
+        total = (seq.total_len + self.block_size - 1) // self.block_size
+        return total - len(seq.block_table)
+
+    def can_grow(self, seq):
+        return self.allocator.can_allocate(self.blocks_needed(seq))
+
+    def grow(self, seq):
+        blocks = self.allocator.allocate(self.blocks_needed(seq))
+        seq.block_table.extend(blocks)
+
+    def release(self, seq):
+        self.allocator.free(seq.block_table)
+        seq.block_table = []
+
+
 class PagedKVCache:
     def __init__(self, n_layers, n_kv_heads, head_dim, num_blocks, block_size, dtype, device):
         # physical storage shape = [n_layers, num_blocks, block_size, n_kv_heads, head_dim]
