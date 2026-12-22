@@ -20,8 +20,11 @@ class EngineLoop:
     def submit(self, prompt_ids, params) -> asyncio.Queue:
         outbox = asyncio.Queue()
         loop = asyncio.get_running_loop()
-        self.inbox.put((prompt_ids, params, outbox, loop))
+        self.inbox.put(("add", prompt_ids, params, outbox, loop))
         return outbox
+
+    def abort(self, outbox):
+        self.inbox.put(("abort", outbox))
 
     def _send(self, outbox, loop, msg):
         loop.call_soon_threadsafe(outbox.put_nowait, msg)
@@ -34,6 +37,17 @@ class EngineLoop:
             self._send(outbox, loop, ("error", str(e)))
             return
         live[seq.seq_id] = [seq, outbox, loop, 0]
+
+    def _handle(self, ticket, live):
+        if ticket[0] == "add":
+            self._admit(ticket[1:], live)
+        elif ticket[0] == "abort":
+            outbox = ticket[1]
+            for seq_id, entry in live.items():
+                if entry[1] is outbox:
+                    self.engine.scheduler.abort(entry[0])
+                    del live[seq_id]
+                    break
     
     def _run(self):
         # main engine thread loop
@@ -43,7 +57,7 @@ class EngineLoop:
             # if nothing to do, sleep till next ticket
             if not self.engine.scheduler.has_unfinished():
                 ticket = self.inbox.get()
-                self._admit(ticket, live)
+                self._handle(ticket, live)
 
             # register remaining tickets
             while True:
@@ -51,7 +65,7 @@ class EngineLoop:
                     ticket = self.inbox.get_nowait()
                 except queue.Empty:
                     break
-                self._admit(ticket, live)
+                self._handle(ticket, live)
 
             # step + distribute
             output = self.engine.step()

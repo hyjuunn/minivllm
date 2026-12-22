@@ -53,6 +53,14 @@ class Scheduler:
         self.free_slots.append(seq.slot)
         seq.slot = None
 
+    def abort(self, seq: Sequence):
+        if seq.status == SeqStatus.WAITING:
+            self.waiting.remove(seq)
+            seq.status = SeqStatus.FINISHED
+            seq.finish_reason = "aborted"
+        elif seq.status == SeqStatus.RUNNING:
+            self.finish(seq, reason="aborted")
+
     def has_unfinished(self) -> bool:
         return bool(self.waiting or self.running)
     
