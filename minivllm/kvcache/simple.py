@@ -17,11 +17,12 @@ class SimpleKVCache:
         self.v = torch.zeros(shape, dtype=dtype, device=device)
         self.max_len = max_len
 
-    def update(self, layer: int, slots, positions, max_seq_len, k, v):
+    def update(self, layer: int, batch, k, v):
         """
         record k,v [B, KVH, T, D] for this step and return the cache rows 0..max_seq_len
         slot [B] picks the row, and positions [B,T] picks the length offset
         """
+        slots, positions, max_seq_len = batch.slots, batch.positions, batch.max_seq_len
         # prevent exceeding limit
         assert max_seq_len <= self.max_len, f"KV cache exceeded: {max_seq_len} > {self.max_len}. Increase --max-len"
 
