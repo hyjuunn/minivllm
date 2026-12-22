@@ -21,7 +21,7 @@ from minivllm.server.engine_loop import EngineLoop
 from minivllm.engine.detokenizer import IncrementalDecoder
 
 try:
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
     from pydantic import BaseModel
     from fastapi import HTTPException
     from fastapi.responses import StreamingResponse
@@ -48,12 +48,15 @@ class ChatRequest(BaseModel):
     max_tokens: int = 512
     stream: bool = False
 
-async def _complete(outbox, ids):
+async def _complete(outbox, ids, request):
     toks = []
     while True:
         kind, value = await outbox.get()
         if kind == "token":
             toks.append(value)
+            if await request.is_disconnected():
+                engine_loop.abort(outbox)
+                return None
         elif kind == "error":
             raise HTTPException(status_code=400, detail=value)
         else:
@@ -94,18 +97,24 @@ async def _stream(outbox, first):
         }
         return f"data: {json.dumps(data)}\n\n"
 
-    yield chunk({"role": "assistant"})
-    kind, value = first
-    while kind == "token":
-        piece = decoder.add(value)
-        if piece:
-            yield chunk({"content": piece})
-        kind, value = await outbox.get()
-    tail = decoder.finalize()
-    if tail:
-        yield chunk({"content": tail})
-    yield chunk({}, finish_reason=value)
-    yield "data: [DONE]\n\n"
+    finished = False
+    try:
+        yield chunk({"role": "assistant"})
+        kind, value = first
+        while kind == "token":
+            piece = decoder.add(value)
+            if piece:
+                yield chunk({"content": piece})
+            kind, value = await outbox.get()
+        finished = True
+        tail = decoder.finalize()
+        if tail:
+            yield chunk({"content": tail})
+        yield chunk({}, finish_reason=value)
+        yield "data: [DONE]\n\n"
+    finally:
+        if not finished:
+            engine_loop.abort(outbox)
 
 @app.get("/health")
 async def health():
@@ -128,7 +137,7 @@ async def list_models():
 
 
 @app.post("/v1/chat/completions")
-async def chat_completions(req: ChatRequest):
+async def chat_completions(req: ChatRequest, request: Request):
     prompt = engine.tokenizer.apply_chat_template(
         [m.model_dump() for m in req.messages],
         add_generation_prompt=True, tokenize=False)
@@ -141,7 +150,7 @@ async def chat_completions(req: ChatRequest):
         if first[0] == "error":
             raise HTTPException(status_code=400, detail=first[1])
         return StreamingResponse(_stream(outbox, first), media_type="text/event-stream")
-    return await _complete(outbox, ids)
+    return await _complete(outbox, ids, request)
 
 
 def main():
