@@ -209,7 +209,8 @@ class LLMEngine:
         try:
             while not seq.is_finished:
                 self.step()
-                if decoder is None:
+                # nothing to stream while queued. first_token_time is where decode_time starts
+                if decoder is None or seq.first_token_time is None:
                     continue
                 t = time.perf_counter()
                 for tok in seq.output_token_ids[sent:]:

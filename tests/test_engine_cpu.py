@@ -136,6 +136,21 @@ def test_stream_callback_time_is_left_out():
     assert r.latency < 2 * nap, f"callback time leaked into the engine timing: {r.latency:.3f}s"
 
 
+@pytest.mark.parametrize("limit", [1, 3])
+def test_queueing_is_not_subtracted_from_decode(monkeypatch, limit):
+    """streaming overhead while still waiting for a slot predates t1, so it is not decode time"""
+    ticks = iter(range(10_000))
+    monkeypatch.setattr("minivllm.engine.llm_engine.time", SimpleNamespace(perf_counter=lambda: next(ticks)))
+    e = _engine(slots=1)
+    busy = e.add_request([P], _greedy(6))
+    e.step()
+    r = e.generate([P], _greedy(limit), stream_cb=lambda _: None)
+
+    assert busy.is_finished and r.decode_forwards == limit - 1
+    # the clock ticks once per reading: one step reads it once, the stall around a callback twice
+    assert r.decode_time == 2 * (limit - 1), "only stalls between t1 and t2 may be subtracted"
+
+
 def test_rates_follow_the_definitions():
     r = GenerationResult(text="", token_ids=[A] * 128, prompt_len=512, prefill_time=0.5,
                          decode_time=2.0, decode_forwards=127, finish_reason="length")
