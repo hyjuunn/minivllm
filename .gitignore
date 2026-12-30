@@ -28,3 +28,6 @@ qwen2.5-0.5b/
 # Local personal notes
 *local.md
 *plan.md
+
+# Raw benchmark output (machine specific). git add -f a run worth keeping
+benchmarks/results/

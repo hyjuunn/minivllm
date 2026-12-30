@@ -52,9 +52,18 @@ class EngineConfig:
     max_len: int = 4096                  # KV cache max len
     max_batch_size: int = 8              # max concurrent sequences = kv cache slots
     attention_backend: str = "auto"      # "naive" | "sdpa" | "triton" | "auto"
-    kv_cache: str = "simple"             # "simple" | "paged"
+    kv_cache: str = "simple"             # "simple" ("paged" is not wired in yet)
     dtype: str = "auto"                  # "auto" | "float32" | "bfloat16" | "float16"
     device: str = "auto"
+
+    def __post_init__(self):
+        # refuse here, before any weights load
+        for name in ("max_batch_size", "max_len"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1, got {getattr(self, name)}")
+        # instead of quietly running another cache
+        if self.kv_cache != "simple":
+            raise ValueError(f"kv_cache='{self.kv_cache}' is not wired into the engine yet. Available: ['simple']")
 
     def resolve_device(self) -> str:
         if self.device != "auto":

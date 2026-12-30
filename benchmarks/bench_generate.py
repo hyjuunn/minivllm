@@ -1,5 +1,5 @@
 """
-benchmarks/bench_generate.py
+benchmarks/bench_generate.py - quick chat smoke test. for numbers to quote use bench_sweep.py
 
 Usage:
   python benchmarks/bench_generate.py --model ./qwen2.5-0.5b --backends naive sdpa
@@ -22,7 +22,8 @@ def bench(model_dir: str, backend: str, max_new: int) -> None:
     t0 = time.perf_counter()
     result = engine.chat(LONG_PROMPT, params)
     total = time.perf_counter() - t0
-    print(f"  [{backend:>6}] {result.summary()} | total {total:.2f}s")
+    print(f"  [{backend:>6}] engine: {result.summary()}")
+    print(f"  {'':>8} full chat (+ template, tokenize, detokenize): {total:.2f}s")
 
 
 def main():
@@ -33,7 +34,7 @@ def main():
     args = ap.parse_args()
 
     print(f"prompt length: about {len(LONG_PROMPT.split())} words, "
-          f"generate: {args.max_new_tokens} tokens")
+          f"generate: up to {args.max_new_tokens} tokens")
     for b in args.backends:
         bench(args.model, b, args.max_new_tokens)
 
