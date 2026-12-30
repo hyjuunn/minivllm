@@ -14,7 +14,7 @@ from minivllm.attention.backend import AttentionBackend, register_backend
 class SDPAAttentionBackend(AttentionBackend):
     def forward(self, q, k, v, cache, layer_idx, batch):
         B, H, T, D = q.shape
-        k_all, v_all = cache.update(layer_idx, batch.slots, batch.positions, batch.max_seq_len, k, v)
+        k_all, v_all = cache.update(layer_idx, batch, k, v)
         k_all, v_all = self.expand_gqa(k_all, v_all, H)
 
         if T > 1:

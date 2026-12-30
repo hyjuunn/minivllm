@@ -19,7 +19,7 @@ class NaiveAttentionBackend(AttentionBackend):
         B, H, T, D = q.shape
 
         # write cache + get entire past k/v [B, KVH, S, D], S = max_seq_len
-        k_all, v_all = cache.update(layer_idx, batch.slots, batch.positions, batch.max_seq_len, k, v)
+        k_all, v_all = cache.update(layer_idx, batch, k, v)
 
         # GQA expansion
         k_all, v_all = self.expand_gqa(k_all, v_all, H)
