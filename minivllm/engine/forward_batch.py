@@ -20,6 +20,7 @@ class ForwardBatch:
     max_seq_len: int          # = max(seq_lens) but kept on cpu to prevent D2H sync
     # [B, 1, 1, L] bool - True -> real token, None for prefill
     padding_mask: torch.Tensor | None
+    block_tables: torch.Tensor | None = None # [B, N] block ids per sequence, padded with 0
 
     @classmethod
     def for_prefill(cls, prompt_len: int, slot: int, device) -> "ForwardBatch":
