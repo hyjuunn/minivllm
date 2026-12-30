@@ -216,6 +216,13 @@ def test_unsupported_cache_is_refused(kind):
         EngineConfig(model_dir="none", kv_cache=kind)
 
 
+@pytest.mark.parametrize("field", ["max_batch_size", "max_len"])
+@pytest.mark.parametrize("n", [0, -1])
+def test_non_positive_sizes_are_refused(field, n):
+    with pytest.raises(ValueError, match=field):
+        EngineConfig(model_dir="none", **{field: n})
+
+
 # ---- server loop ----
 
 async def _drain(outbox):

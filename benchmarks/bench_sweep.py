@@ -85,7 +85,7 @@ def main():
     ap.add_argument("--max-len", type=int, default=None,
                     help="cache capacity, shared by all lengths. default: longest prompt + max-new-tokens")
     args = bc.parse_args(ap)
-    max_len = args.max_len or max(args.lengths) + args.max_new_tokens
+    max_len = max(args.lengths) + args.max_new_tokens if args.max_len is None else args.max_len
     if max(args.lengths) + args.max_new_tokens > max_len:
         ap.error(f"--max-len {max_len} cannot hold {max(args.lengths)} + {args.max_new_tokens} tokens")
     if not torch.cuda.is_available():

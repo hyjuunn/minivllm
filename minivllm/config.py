@@ -57,7 +57,11 @@ class EngineConfig:
     device: str = "auto"
 
     def __post_init__(self):
-        # refuse here, before any weights load, instead of quietly running another cache
+        # refuse here, before any weights load
+        for name in ("max_batch_size", "max_len"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1, got {getattr(self, name)}")
+        # instead of quietly running another cache
         if self.kv_cache != "simple":
             raise ValueError(f"kv_cache='{self.kv_cache}' is not wired into the engine yet. Available: ['simple']")
 
