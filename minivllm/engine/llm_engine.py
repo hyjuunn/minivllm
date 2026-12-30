@@ -7,6 +7,8 @@ over every running sequence
 generate() is a single-req wrapper over add_request + step
 """
 
+import json
+import os
 import time
 from dataclasses import dataclass
 
@@ -67,6 +69,20 @@ class GenerationResult:
                 f"{len(self.token_ids)} tok out ({self.finish_reason})")
 
 
+def load_eos_ids(model_dir: str, tokenizer) -> set[int]:
+    """ids that end a reply. generation_config.json decides, as in HF generate()"""
+    path = os.path.join(model_dir, "generation_config.json")
+    if os.path.exists(path):
+        with open(path) as f:
+            eos = json.load(f).get("eos_token_id")
+        if eos is not None:
+            return set(eos) if isinstance(eos, list) else {eos}
+
+    # not shipped with every checkpoint: tokenizer eos, plus the chat end marker
+    ids = {tokenizer.eos_token_id, tokenizer.convert_tokens_to_ids("<|im_end|>")}
+    return {i for i in ids if isinstance(i, int) and i >= 0}
+
+
 class LLMEngine:
     def __init__(self, cfg: EngineConfig):
         self.cfg = cfg
@@ -84,15 +100,7 @@ class LLMEngine:
 
         self.model = load_model(self.model_cfg, cfg, self.backend, self.device, self.dtype)
 
-        # EOS candidates
-        self.eos_ids = set()
-        # default eos token
-        if self.tokenizer.eos_token_id is not None:
-            self.eos_ids.add(self.tokenizer.eos_token_id)
-        # chat model specific
-        im_end = self.tokenizer.convert_tokens_to_ids("<|im_end|>")
-        if isinstance(im_end, int) and im_end >= 0:
-            self.eos_ids.add(im_end)
+        self.eos_ids = load_eos_ids(cfg.model_dir, self.tokenizer)
 
         # scheduler and cache
         self.scheduler = Scheduler(cfg.max_batch_size)

@@ -18,6 +18,7 @@ import torch
 import torch.nn.functional as F
 
 from minivllm import EngineConfig, GenerationResult, LLMEngine, SamplingParams
+from minivllm.engine.llm_engine import load_eos_ids
 from minivllm.engine.scheduler import Scheduler
 
 P, A, B, C, D, EOS, X = range(7)
@@ -221,6 +222,29 @@ def test_unsupported_cache_is_refused(kind):
 def test_non_positive_sizes_are_refused(field, n):
     with pytest.raises(ValueError, match=field):
         EngineConfig(model_dir="none", **{field: n})
+
+
+# ---- eos ----
+
+@pytest.mark.parametrize("gen_config,want", [
+    ({"eos_token_id": [5, 6]}, {5, 6}),
+    ({"eos_token_id": 6}, {6}),
+    ({"eos_token_id": 0}, {0}),
+    ({"temperature": 0.7}, {5, 7}),     # no eos in it: tokenizer eos + <|im_end|>
+    (None, {5, 7}),                     # no file
+], ids=["list", "int", "id-zero", "without-eos", "no-file"])
+def test_eos_ids_follow_generation_config(tmp_path, gen_config, want):
+    if gen_config is not None:
+        (tmp_path / "generation_config.json").write_text(json.dumps(gen_config))
+    tok = SimpleNamespace(eos_token_id=5, convert_tokens_to_ids=lambda t: 7)
+    assert load_eos_ids(str(tmp_path), tok) == want
+
+
+def test_stops_at_any_eos_id():
+    e = _engine({P: A, A: X})
+    e.eos_ids = {EOS, X}
+    r = e.generate([P], _greedy(6))
+    assert (r.token_ids, r.finish_reason) == ([A], "stop")
 
 
 # ---- server loop ----
