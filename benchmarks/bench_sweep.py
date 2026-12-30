@@ -96,6 +96,7 @@ def main():
     recorder = bc.Recorder(bc.results_dir(args, "minivllm"),
                            {"runtime": "miniVLLM", "args": vars(args), **bc.provenance(args.model)}, prompts)
 
+    summaries = []
     for backend in args.backends:
         config = {}
 
@@ -108,9 +109,9 @@ def main():
             return make_runner(engine, args.max_new_tokens, args.fixed_length)
 
         bc.print_header()
-        bc.run_cases({"runtime": "miniVLLM", "backend": backend}, build, prompts, args.max_new_tokens,
-                     args.fixed_length, args.warmups, args.repeats, recorder)
-    print(f"\nresults: {recorder.dir}")
+        summaries += bc.run_cases({"runtime": "miniVLLM", "backend": backend}, build, prompts, args.max_new_tokens,
+                                  args.fixed_length, args.warmups, args.repeats, recorder)
+    bc.finish(recorder, summaries, args.repeats)
 
 
 if __name__ == "__main__":

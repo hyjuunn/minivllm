@@ -297,6 +297,15 @@ def run_cases(label: dict, build, prompts: dict[int, list[int]], max_new: int, f
     return summaries
 
 
+def finish(recorder: Recorder, summaries: list[dict], repeats: int):
+    """last call of a benchmark. exits nonzero unless every case got all its valid trials"""
+    print(f"\nresults: {recorder.dir}")
+    short = [f"{s['runtime']} {s['backend']} {s['prompt_len']}: {s['n_valid']}/{repeats} valid"
+             for s in summaries if s["n_valid"] < repeats]
+    if short:
+        raise SystemExit("baseline incomplete\n  " + "\n  ".join(short))
+
+
 HEADER = (f"{'runtime':>9} {'backend':>7} {'input':>6} {'valid':>6} {'TTFT ms':>9} {'decode/s':>9} "
           f"{'TPOT ms':>8} {'request ms':>11} {'peak MiB alloc/reserved':>24}")
 

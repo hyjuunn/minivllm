@@ -51,7 +51,7 @@ python benchmarks/bench_hf.py \
 python benchmarks/compare_hf_logits.py --model "$MINIVLLM_TEST_MODEL"
 ```
 
-`--fixed-length` ignores EOS so that every trial runs exactly `max-new-tokens - 1` decode forwards. A shorter trial is reported as incomplete and left out of the medians.
+`--fixed-length` ignores EOS so that every trial runs exactly `max-new-tokens - 1` decode forwards. A shorter trial is reported as incomplete and left out of the medians. Both sweeps exit nonzero unless every length got all its valid trials.
 
 | Metric | Definition |
 | --- | --- |

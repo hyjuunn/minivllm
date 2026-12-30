@@ -80,9 +80,9 @@ def main():
         return run
 
     bc.print_header()
-    bc.run_cases({"runtime": "HF", "backend": args.attn}, build, prompts, args.max_new_tokens,
-                 args.fixed_length, args.warmups, args.repeats, recorder)
-    print(f"\nresults: {recorder.dir}")
+    summaries = bc.run_cases({"runtime": "HF", "backend": args.attn}, build, prompts, args.max_new_tokens,
+                             args.fixed_length, args.warmups, args.repeats, recorder)
+    bc.finish(recorder, summaries, args.repeats)
 
 
 if __name__ == "__main__":

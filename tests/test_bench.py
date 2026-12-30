@@ -16,6 +16,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
 import bench_common as bc
+import bench_hf
 import bench_sweep
 from minivllm import EngineConfig, GenerationResult
 from minivllm.attention.backend import get_attention_backend
@@ -136,6 +137,34 @@ def test_broken_length_does_not_stop_the_next(tmp_path, capsys):
     _, out, d = _sweep(tmp_path, script)
     assert out[0]["warmup_failed"] and out[0]["n_valid"] == 0 and out[1]["n_valid"] == 4
     assert len(json.loads((d / "summary.json").read_text())) == 2
+
+
+def _case(n, **kw):
+    return {"runtime": "t", "backend": "b", "prompt_len": n, "warmup_failed": False, "n_valid": 4, **kw}
+
+
+@pytest.mark.parametrize("bad", [
+    {"n_valid": 3},                             # an error or an incomplete trial
+    {"n_valid": 0, "warmup_failed": True},
+])
+@pytest.mark.parametrize("bench", [bench_sweep, bench_hf])
+def test_exit_status(tmp_path, monkeypatch, capsys, bench, bad):
+    """both benchmarks fail unless every length got all its valid trials"""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(bench.AutoTokenizer, "from_pretrained", lambda _: _Tok())
+    monkeypatch.setattr(bc, "provenance", lambda _: {})
+
+    def main(name, cases):
+        monkeypatch.setattr(bc, "run_cases", lambda *a: cases)
+        monkeypatch.setattr(sys, "argv", ["x", "--model", "m", "--lengths", "8", "16", "--repeats", "4",
+                                          "--out-dir", str(tmp_path / name)])
+        bench.main()
+
+    main("good", [_case(8), _case(16)])
+    with pytest.raises(SystemExit) as e:
+        main("bad", [_case(8, **bad), _case(16)])
+    assert e.value.code not in (0, None)
+    assert "results:" in capsys.readouterr().out.splitlines()[-1], "say where the partial results are"
 
 
 # ---- overrides ----
