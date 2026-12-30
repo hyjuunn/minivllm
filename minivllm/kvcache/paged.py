@@ -1,5 +1,14 @@
 """
-kvcache/paged.py
+kvcache/paged.py - KV cache carved into fixed-size blocks
+
+BlockAllocator hands out physical block ids
+BlockManager   grows / releases the block table of each sequence (cpu only)
+PagedKVCache   the k/v tensors. follows the block tables in ForwardBatch
+
+TODO
+- engine wiring + reserving blocks at admission, grow() can run out mid-decode
+- attention that reads blocks in place. update() gathers a dense copy every step
+- prefix caching
 """
 
 import torch
@@ -55,7 +64,26 @@ class PagedKVCache:
         self.block_size = block_size
 
     def update(self, layer: int, batch, k, v):
-        tables, positions = batch.block_tables, batch.positions
+        """
+        record k,v [B, KVH, T, D] for this step and return the cache rows 0..max_seq_len
+        block_tables [B, N] maps logical block -> physical block, positions [B, T] picks the token
+        """
+        tables, positions, max_seq_len = batch.block_tables, batch.positions, batch.max_seq_len
+        capacity = tables.shape[1] * self.block_size
+        assert max_seq_len <= capacity, f"block table too short: {max_seq_len} > {capacity}"
 
-        #write
-        blocks = tables.gather(1, )
+        # write: position -> (physical block, offset inside it), both [B, T]
+        blocks = tables.gather(1, positions // self.block_size)
+        offsets = positions % self.block_size
+        self.k[layer][blocks, offsets] = k.transpose(1, 2)
+        self.v[layer][blocks, offsets] = v.transpose(1, 2)
+
+        # read: [B, N, block_size, KVH, D] -> [B, N * block_size, KVH, D] -> [B, KVH, S, D]
+        # table padding points at someone else's block. padding_mask hides those rows
+        k_all = self.k[layer][tables].flatten(1, 2)[:, :max_seq_len]
+        v_all = self.v[layer][tables].flatten(1, 2)[:, :max_seq_len]
+        return k_all.transpose(1, 2), v_all.transpose(1, 2)
+
+    def memory_bytes(self) -> int:
+        """memory taken by the whole block pool"""
+        return self.k.numel() * self.k.element_size() * 2
