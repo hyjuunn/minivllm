@@ -7,6 +7,8 @@ never timed. two checks:
    logits, so our BF16 error only means something next to HF's own BF16 error
 2. real prompts: FP32 greedy with normal eos handling must give the same ids as HF
 
+exits nonzero when either fails. the limits are below
+
   python benchmarks/compare_hf_logits.py --model ./qwen2.5-0.5b
 """
 import argparse
@@ -24,6 +26,22 @@ from minivllm.engine.forward_batch import ForwardBatch
 REAL_PROMPTS = ["What is the capital of France? Answer in one sentence.",
                 "Write a Python function that reverses a string.",
                 "바다에 대해 한 문장으로 말해줘."]
+
+# measured on Qwen2.5-0.5B, RTX 4060 Laptop, seeds 1-5 x 128/512/2048 tokens x 48 positions
+#
+# FP32: worst |d| 4.7e-5. same limit as tests/test_correctness.py, 20x above that and far
+# below any BF16 error. a top-1 flip within it needs a tie, so top-1 needs no limit of its own
+FP32_MAX_ABS = 1e-3
+# BF16: our error / HF BF16's error on the same length, both against HF FP32
+#   correct engine            max |d| 0.40-1.78   mean |d| 0.62-1.32
+#   one kv row lost                   7.95-43.7            5.32-54.0
+#   decode rope off by one            0.87-11.1            1.00-3.13
+#   RMSNorm in BF16                   0.70-3.01            0.60-2.37
+# the last two overlap with a correct engine. FP32 catches the rope bug anyway, but a small
+# precision loss that exists only in BF16, like the RMSNorm one, can pass
+# top-1 is reported, not judged: HF BF16 itself drops to 92% against HF FP32
+BF16_MAX_RATIO = 3.0
+BF16_MEAN_RATIO = 2.0
 
 
 def load_hf(args, dtype):
@@ -68,14 +86,35 @@ def forced_mini(engine, prompt, cont, keep):
 
 def compare(got, ref):
     (top, kept), (ref_top, ref_kept) = got, ref
+    if not all(t.isfinite().all() for t in [*kept.values(), *ref_kept.values()]):
+        # NaN slips through max() and any <= check, so never compute with it
+        return {"finite": False, "max_abs": None, "mean_abs": None, "top1_agree": None,
+                "first_divergence": None, "ref_top2_margin_at_misses": {}}
     diffs = {i: (kept[i] - ref_kept[i]).abs() for i in kept}
     miss = [i for i, (a, b) in enumerate(zip(top, ref_top)) if a != b]
     # how sure the reference was where we first disagreed
     margins = {i: (lambda v: (v[0] - v[1]).item())(ref_kept[i].topk(2).values) for i in miss if i in ref_kept}
-    return {"max_abs": max(d.max().item() for d in diffs.values()),
+    return {"finite": True, "max_abs": max(d.max().item() for d in diffs.values()),
             "mean_abs": sum(d.mean().item() for d in diffs.values()) / len(diffs),
             "top1_agree": 1 - len(miss) / len(top), "first_divergence": miss[0] if miss else None,
             "ref_top2_margin_at_misses": margins}
+
+
+def failures(results: dict) -> list[str]:
+    """results[model][length] from compare(). empty means the logits are fine"""
+    out = [f"{name} {n}: NaN or Inf in the logits"
+           for name, rows in results.items() for n, r in rows.items() if not r["finite"]]
+    for n, r in results["miniVLLM FP32"].items():
+        if r["finite"] and r["max_abs"] > FP32_MAX_ABS:
+            out.append(f"miniVLLM FP32 {n}: max |d| {r['max_abs']:.2e} > {FP32_MAX_ABS:.0e}")
+    for n, r in results["miniVLLM BF16"].items():
+        hf = results["HF BF16"][n]
+        if not (r["finite"] and hf["finite"]):
+            continue
+        for key, limit in (("max_abs", BF16_MAX_RATIO), ("mean_abs", BF16_MEAN_RATIO)):
+            if r[key] > limit * hf[key]:
+                out.append(f"miniVLLM BF16 {n}: {key} {r[key]:.2e} > {limit:g} x HF BF16's {hf[key]:.2e}")
+    return out
 
 
 def main():
@@ -114,6 +153,9 @@ def main():
     def report(name, n, got, against):
         r = compare(got, against)
         results.setdefault(name, {})[n] = r
+        if not r["finite"]:
+            print(f"{name:>14} {n:>6} NaN or Inf", flush=True)
+            return
         margin = max(r["ref_top2_margin_at_misses"].values(), default=None)
         print(f"{name:>14} {n:>6} {r['max_abs']:>9.2e} {r['mean_abs']:>9.2e} {r['top1_agree']:>7.1%} "
               f"{str(r['first_divergence']):>10} {'-' if margin is None else format(margin, '.3f'):>23}", flush=True)
@@ -140,13 +182,14 @@ def main():
         checks.append({"prompt": p, "same": same, "n_out": len(a.token_ids), "finish_reason": a.finish_reason})
         print(f"  {'same' if same else 'DIFFERENT'}: {len(a.token_ids)} ids, {a.finish_reason} | {p}")
 
+    failed = failures(results) + [f"FP32 output differs from HF: {c['prompt']}" for c in checks if not c["same"]]
     out = args.out or bc.REPO / "benchmarks/results" / f"{time.strftime('%Y%m%d-%H%M%S')}-logits.json"
     bc.Path(out).parent.mkdir(parents=True, exist_ok=True)
     bc.Path(out).write_text(json.dumps({"args": vars(args), **bc.provenance(args.model),
-                                        "forced": results, "real_prompts": checks}, indent=2, allow_nan=False))
+                                        "forced": results, "real_prompts": checks, "failures": failed}, indent=2, allow_nan=False))
     print(f"\nresults: {out}")
-    if not all(c["same"] for c in checks):
-        raise SystemExit("FP32 outputs differ from HF")
+    if failed:
+        raise SystemExit("logits check failed\n  " + "\n  ".join(failed))
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ python benchmarks/bench_hf.py \
   --lengths 128 512 2048 4096 --max-new-tokens 128 \
   --fixed-length --seed 42 --warmups 5 --repeats 10
 
-# Are the BF16 outputs right? Untimed, judged against HF FP32
+# Are the BF16 outputs right? Untimed, judged against HF FP32, exits nonzero if not
 python benchmarks/compare_hf_logits.py --model "$MINIVLLM_TEST_MODEL"
 ```
 

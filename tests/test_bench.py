@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
 import bench_common as bc
 import bench_hf
 import bench_sweep
+import compare_hf_logits as cmp
 from minivllm import EngineConfig, GenerationResult
 from minivllm.attention.backend import get_attention_backend
 from minivllm.kvcache.simple import SimpleKVCache
@@ -165,6 +166,54 @@ def test_exit_status(tmp_path, monkeypatch, capsys, bench, bad):
         main("bad", [_case(8, **bad), _case(16)])
     assert e.value.code not in (0, None)
     assert "results:" in capsys.readouterr().out.splitlines()[-1], "say where the partial results are"
+
+
+# ---- logits criteria ----
+
+def _forced(noise, steps=4, vocab=50):
+    """(top-1 ids, logits per position) shaped like forced_hf / forced_mini output"""
+    ref = torch.randn(steps, vocab, generator=torch.Generator().manual_seed(0))
+    got = ref + noise * torch.randn(steps, vocab, generator=torch.Generator().manual_seed(1))
+    return got.argmax(-1).tolist(), dict(enumerate(got))
+
+
+def _results(fp32=1e-5, mini=0.05, hf=0.05):
+    ref = _forced(0)
+    pairs = {"miniVLLM FP32": (_forced(fp32), ref), "miniVLLM BF16": (_forced(mini), ref),
+             "HF BF16": (_forced(hf), ref), "BF16 mini-HF": (_forced(mini), _forced(hf))}
+    return {name: {128: cmp.compare(*p)} for name, p in pairs.items()}
+
+
+def test_logits_within_tolerance_pass():
+    assert cmp.failures(_results()) == []
+    # bf16 noise may flip a near tie. that alone is not an error
+    r = _results()
+    r["miniVLLM BF16"][128]["top1_agree"] = 0.9
+    assert cmp.failures(r) == []
+
+
+def test_logits_out_of_tolerance_fail():
+    assert "FP32" in cmp.failures(_results(fp32=1e-2))[0]
+    assert "BF16" in cmp.failures(_results(mini=0.25))[0]
+    # the same absolute error is fine when HF's own bf16 is that far off too
+    assert cmp.failures(_results(mini=0.25, hf=0.25)) == []
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("name", ["miniVLLM FP32", "miniVLLM BF16", "HF BF16"])
+def test_non_finite_logits_fail(name, bad):
+    got = _forced(0.05)
+    got[1][2][7] = bad
+    r = _results()
+    r[name][128] = cmp.compare(got, _forced(0))
+    assert any(name in f and "NaN or Inf" in f for f in cmp.failures(r))
+    json.dumps(r, allow_nan=False)  # the report must still be writable
+
+
+def test_non_finite_reference_fails():
+    ref = _forced(0)
+    ref[1][0][0] = float("nan")
+    assert not cmp.compare(_forced(0), ref)["finite"]
 
 
 # ---- overrides ----
