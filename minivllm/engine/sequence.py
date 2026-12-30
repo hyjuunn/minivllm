@@ -27,6 +27,12 @@ class Sequence:
     slot: int | None = None
     finish_reason: str | None = None
     block_table: list[int] = field(default_factory=list)
+    # forwards that decoded this sequence. prefill is not one, a decode that samples eos is
+    decode_forwards: int = 0
+    # host clock (time.perf_counter). None until it happens
+    arrival_time: float | None = None
+    first_token_time: float | None = None
+    last_token_time: float | None = None
 
     @property
     def total_len(self) -> int:

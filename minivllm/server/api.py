@@ -35,6 +35,9 @@ engine_loop: EngineLoop = None
 model_name: str = None
 started_at = int(time.time())
 
+# "error": the request was rejected, "failed": the engine broke while running it
+ERROR_STATUS = {"error": 400, "failed": 500}
+
 
 class ChatMessage(BaseModel):
     role: str
@@ -57,8 +60,8 @@ async def _complete(outbox, ids, request):
             if await request.is_disconnected():
                 engine_loop.abort(outbox)
                 return None
-        elif kind == "error":
-            raise HTTPException(status_code=400, detail=value)
+        elif kind in ERROR_STATUS:
+            raise HTTPException(status_code=ERROR_STATUS[kind], detail=value)
         else:
             # finish
             break
@@ -110,7 +113,11 @@ async def _stream(outbox, first):
         tail = decoder.finalize()
         if tail:
             yield chunk({"content": tail})
-        yield chunk({}, finish_reason=value)
+        if kind == "failed":
+            # the 200 is long gone, so report it inside the stream
+            yield f"data: {json.dumps({'error': {'message': value, 'type': 'server_error'}})}\n\n"
+        else:
+            yield chunk({}, finish_reason=value)
         yield "data: [DONE]\n\n"
     finally:
         if not finished:
@@ -147,8 +154,8 @@ async def chat_completions(req: ChatRequest, request: Request):
     # stream
     if req.stream:
         first = await outbox.get()
-        if first[0] == "error":
-            raise HTTPException(status_code=400, detail=first[1])
+        if first[0] in ERROR_STATUS:
+            raise HTTPException(status_code=ERROR_STATUS[first[0]], detail=first[1])
         return StreamingResponse(_stream(outbox, first), media_type="text/event-stream")
     return await _complete(outbox, ids, request)
 

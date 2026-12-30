@@ -18,9 +18,47 @@ python examples/chat.py --model ./qwen2.5-0.5b
 export MINIVLLM_TEST_MODEL=./qwen2.5-0.5b
 pytest tests/ -v
 
-# Benchmark attention backends
+# Quick benchmark smoke test
 python benchmarks/bench_generate.py --model ./qwen2.5-0.5b --backends naive sdpa
 
 # OpenAI-compatible server
 python -m minivllm.server.api --model ./qwen2.5-0.5b
 ```
+
+## Benchmarks
+
+One request on an idle engine, same deterministic prompts for every runtime. Plug the laptop in and close other GPU work first.
+
+```bash
+export MINIVLLM_TEST_MODEL=./qwen2.5-0.5b
+
+# miniVLLM
+MINIVLLM_ATTENTION_BACKEND=sdpa MINIVLLM_TRITON_RMSNORM=0 \
+python benchmarks/bench_sweep.py \
+  --model "$MINIVLLM_TEST_MODEL" \
+  --backends sdpa --dtype bfloat16 --kv-cache simple \
+  --max-batch-size 1 --max-len 4224 \
+  --lengths 128 512 2048 4096 --max-new-tokens 128 \
+  --fixed-length --seed 42 --warmups 5 --repeats 10
+
+# Hugging Face Transformers, eager, SDPA, in its own process
+python benchmarks/bench_hf.py \
+  --model "$MINIVLLM_TEST_MODEL" --dtype bfloat16 \
+  --lengths 128 512 2048 4096 --max-new-tokens 128 \
+  --fixed-length --seed 42 --warmups 5 --repeats 10
+
+# Are the BF16 outputs right? Untimed, judged against HF FP32
+python benchmarks/compare_hf_logits.py --model "$MINIVLLM_TEST_MODEL"
+```
+
+`--fixed-length` ignores EOS so that every trial runs exactly `max-new-tokens - 1` decode forwards. A shorter trial is reported as incomplete and left out of the medians.
+
+| Metric | Definition |
+| --- | --- |
+| TTFT | request submitted to first token id on the host, in ms |
+| decode/s | decode forwards / time from first to last token id. The first token comes from prefill, so 128 tokens are 127 forwards |
+| TPOT | the inverse, ms per decode forward |
+| request ms | request submitted to last token id on the host |
+| peak alloc / reserved | PyTorch allocator peaks within a trial, not total device usage |
+
+Tokenization, detokenization and stream callbacks are not timed. Each run writes `benchmarks/results/<timestamp>-<runtime>/`: raw `trials.jsonl`, `summary.json`, exact prompt ids, and the command, revision and environment in `run.json`.

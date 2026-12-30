@@ -25,20 +25,46 @@ from minivllm.engine.sequence import Sequence
 
 @dataclass
 class GenerationResult:
+    """
+    t0 request submitted, t1 first sampled id on the host, t2 last sampled id on the host
+    (a terminating eos counts as sampled). time spent in stream_cb is left out
+    """
     text: str
     token_ids: list
     prompt_len: int
-    prefill_time: float
-    decode_time: float
+    prefill_time: float     # t1 - t0, includes sampling the first token
+    decode_time: float      # t2 - t1
+    decode_forwards: int    # not len(token_ids): the first token comes from prefill
+    finish_reason: str
 
     @property
-    def decode_tps(self) -> float:
-        return len(self.token_ids) / max(self.decode_time, 1e-9)
+    def ttft(self) -> float | None:
+        """None when prefill sampled eos: nothing visible came out"""
+        return self.prefill_time if self.token_ids else None
+
+    @property
+    def latency(self) -> float:
+        return self.prefill_time + self.decode_time
+
+    @property
+    def prefill_tps(self) -> float:
+        return self.prompt_len / self.prefill_time
+
+    @property
+    def decode_tps(self) -> float | None:
+        """decode forwards per second, None without any"""
+        return self.decode_forwards / self.decode_time if self.decode_forwards else None
+
+    @property
+    def tpot(self) -> float | None:
+        """seconds per decode forward, None without any"""
+        return self.decode_time / self.decode_forwards if self.decode_forwards else None
 
     def summary(self) -> str:
+        rate = f"{self.decode_tps:.1f} tok/s" if self.decode_forwards else "N/A"
         return (f"prefill {self.prompt_len} tok / {self.prefill_time:.2f}s | "
-                f"decode {len(self.token_ids)} tok / {self.decode_time:.2f}s "
-                f"= {self.decode_tps:.1f} tok/s")
+                f"decode {self.decode_forwards} fwd / {self.decode_time:.2f}s = {rate} | "
+                f"{len(self.token_ids)} tok out ({self.finish_reason})")
 
 
 class LLMEngine:
@@ -73,7 +99,7 @@ class LLMEngine:
         self.cache = self._new_cache(batch=cfg.max_batch_size)
 
     def _new_cache(self, batch: int = 1) -> SimpleKVCache:
-        # TODO: cfg.kv_cache == "paged"
+        # TODO: PagedKVCache. EngineConfig rejects anything but "simple" until then
         c = self.model_cfg
         cache = SimpleKVCache(c.n_layers, batch, c.n_kv_heads,
                               self.cfg.max_len, c.head_dim, self.dtype, self.device)
@@ -81,15 +107,25 @@ class LLMEngine:
 
     def add_request(self, prompt_token_ids: list, params: SamplingParams | None = None) -> Sequence:
         """add a new request to scheduler"""
+        arrival_time = time.perf_counter()
         if params is None:
             params = SamplingParams()
         if len(prompt_token_ids) == 0:
             raise ValueError("prompt_token_ids is empty")
         if len(prompt_token_ids) >= self.cfg.max_len:
             raise ValueError(f"prompt_token_ids is too long: {len(prompt_token_ids)} >= {self.cfg.max_len}")
-        seq = Sequence(prompt_token_ids, params)
+        if params.max_new_tokens < 1:
+            raise ValueError(f"max_new_tokens must be at least 1, got {params.max_new_tokens}")
+        seq = Sequence(prompt_token_ids, params, arrival_time=arrival_time)
         self.scheduler.add(seq)
         return seq
+
+    def abort(self, seq: Sequence):
+        """drop a request, waiting or running. no-op once it finished"""
+        self.scheduler.abort(seq)
+
+    def has_unfinished(self) -> bool:
+        return self.scheduler.has_unfinished()
 
     def _prepare_inputs(self, out: SchedulerOutput) -> tuple[torch.Tensor, ForwardBatch]:
         # Prepare the input tensors and forward batch for the model
@@ -116,20 +152,37 @@ class LLMEngine:
 
     @torch.inference_mode()
     def step(self) -> list[Sequence]:
-        """run one step of engine"""
+        """
+        run one step of engine
+
+        if the forward raises, the sequences in it finish with reason "error" and give
+        their slots back, then the exception propagates. everyone else is untouched
+        """
         # ask scheduler
         out = self.scheduler.schedule()
         # if nothing to run, return empty
         if out is None:
             return []
-        # prepare inputs
-        input_ids, batch = self._prepare_inputs(out)
-        hidden = self.model(input_ids, batch, self.cache)
-        logits = self.model.compute_logits(hidden[:, -1])
-        # sample tokens
-        next_toks = self._sample(out.seqs, logits)
+        try:
+            # prepare inputs
+            input_ids, batch = self._prepare_inputs(out)
+            hidden = self.model(input_ids, batch, self.cache)
+            logits = self.model.compute_logits(hidden[:, -1])
+            # sample tokens
+            next_toks = self._sample(out.seqs, logits)
+        except BaseException: # ctrl+c must not leak slots either
+            for seq in out.seqs:
+                self.scheduler.finish(seq, reason="error")
+            raise
 
+        # .tolist() in _sample already waited for the gpu, so this is when the ids arrived
+        now = time.perf_counter()
         for seq, tok in zip(out.seqs, next_toks):
+            if out.is_prefill:
+                seq.first_token_time = now
+            else:
+                seq.decode_forwards += 1
+            seq.last_token_time = now
             # check for EOS
             if tok in self.eos_ids:
                 self.scheduler.finish(seq, reason="stop")
@@ -150,27 +203,27 @@ class LLMEngine:
         decoder = IncrementalDecoder(self.tokenizer) if stream_cb else None
         # count streamed tokens
         sent = 0
+        # time the caller's stream_cb kept the engine waiting
+        stalled = 0.0
 
-        def flush():
-            nonlocal sent
-            if decoder is None:
-                return
-            for tok in seq.output_token_ids[sent:]:
-                piece = decoder.add(tok)
-                if piece:
-                    stream_cb(piece)
-            sent = len(seq.output_token_ids)
-
-        t0 = time.perf_counter()
-        self.step()
-        flush()
-        prefill_time = time.perf_counter() - t0
-
-        t0 = time.perf_counter()
-        while not seq.is_finished:
-            self.step()
-            flush()
-        decode_time = time.perf_counter() - t0
+        try:
+            while not seq.is_finished:
+                self.step()
+                if decoder is None:
+                    continue
+                t = time.perf_counter()
+                for tok in seq.output_token_ids[sent:]:
+                    piece = decoder.add(tok)
+                    if piece:
+                        stream_cb(piece)
+                sent = len(seq.output_token_ids)
+                # after the last token nothing is waiting on us anymore
+                if not seq.is_finished:
+                    stalled += time.perf_counter() - t
+        finally:
+            # stream_cb or a step raised
+            if not seq.is_finished:
+                self.abort(seq)
 
         if decoder is not None:
             piece = decoder.finalize()
@@ -182,8 +235,10 @@ class LLMEngine:
             text=self.tokenizer.decode(seq.output_token_ids),
             token_ids=seq.output_token_ids,
             prompt_len=len(seq.prompt_token_ids),
-            prefill_time=prefill_time,
-            decode_time=decode_time,
+            prefill_time=seq.first_token_time - seq.arrival_time,
+            decode_time=seq.last_token_time - seq.first_token_time - stalled,
+            decode_forwards=seq.decode_forwards,
+            finish_reason=seq.finish_reason,
         )
 
     def chat(self, user_message: str, params: SamplingParams = None,
